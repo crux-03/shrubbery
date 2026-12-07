@@ -19,7 +19,12 @@ use std::{
     time::SystemTime,
 };
 
-use bevy::{asset::AssetLoader, prelude::*, reflect::TypePath};
+use bevy::{
+    asset::AssetLoader,
+    prelude::*,
+    reflect::TypePath,
+    ui_widgets::{Activate, Button},
+};
 use rand::{RngExt, SeedableRng};
 use serde::{Deserialize, Serialize};
 use shrubbery_voxel::{
@@ -48,7 +53,6 @@ fn main() {
         .init_asset_loader::<VoxelColorMapAssetLoader>()
         .insert_resource(TreeSeed(0))
         .add_systems(Startup, (setup_editor, spawn_ui))
-        .add_systems(Update, open_file_picker_on_button)
         .add_systems(Update, reload_file_on_disk_change)
         .add_systems(Update, sync_on_color_map_events)
         .add_systems(Update, rebuild_tree_on_update)
@@ -195,6 +199,7 @@ fn spawn_ui(mut commands: Commands) {
             BackgroundColor(Color::srgb(0.25, 0.25, 0.3)),
             ChildOf(container),
         ))
+        .observe(open_file_picker_on_button)
         .id();
     commands.spawn((Text::new("file picker"), ChildOf(button)));
     commands.spawn((
@@ -241,7 +246,7 @@ fn update_seed_on_press(
 
 #[allow(clippy::too_many_arguments)]
 fn open_file_picker_on_button(
-    interactions: Query<&Interaction, (Changed<Interaction>, With<Button>)>,
+    _activate: On<Activate>,
     current_file: Option<Res<CurrentShrubberyFile>>,
     color_map_handle: Res<EditorVoxelColorMapHandle>,
     mut color_maps: ResMut<Assets<EditorVoxelColorMapAsset>>,
@@ -251,12 +256,6 @@ fn open_file_picker_on_button(
     mut trees: Query<&mut Tree>,
     mut commands: Commands,
 ) {
-    if !interactions
-        .iter()
-        .any(|interaction| *interaction == Interaction::Pressed)
-    {
-        return;
-    }
     let Some(path) = rfd::FileDialog::new()
         .set_title("open shrubbery file")
         .add_filter("shrubbery", &["ron"])

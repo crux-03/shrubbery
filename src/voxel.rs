@@ -180,7 +180,7 @@ impl DecorationSelector {
         }
     }
 
-    fn get_leaf_decoration(&self, rng: &mut ChaCha8Rng) -> Option<&LeafDecoration> {
+    pub(crate) fn get_leaf_decoration(&self, rng: &mut ChaCha8Rng) -> Option<&LeafDecoration> {
         match self {
             DecorationSelector::Value(leaf_decoration) => Some(leaf_decoration),
             DecorationSelector::Random(leaf_decorations) => leaf_decorations.choose(rng),
@@ -224,7 +224,7 @@ impl LeafDecoration {
         }
     }
 
-    fn get_voxel_id(
+    pub fn get_voxel_id(
         &self,
         rng: &mut ChaCha8Rng,
         sample_pos: Vec3,
@@ -431,6 +431,13 @@ fn process_sphere_leaves(
     }
 }
 
+/// One star/whorl layer to emit, shared by the voxel and mesh backends.
+pub(crate) struct ArmLayer {
+    pub(crate) params: ArmShapeParams,
+    pub(crate) rng: ChaCha8Rng,
+    pub(crate) iteration_percent: f32,
+}
+
 fn voxelize_star_leaves(
     generator: &ShrubberyGenerator,
     group_idx: usize,
@@ -438,6 +445,23 @@ fn voxelize_star_leaves(
     decoration: &LeafDecoration,
     voxels: &mut VoxelMap,
 ) {
+    for mut layer in star_leaf_layers(generator, group_idx, star) {
+        emit_star_arms(
+            &layer.params,
+            decoration,
+            voxels,
+            &mut layer.rng,
+            layer.iteration_percent,
+        );
+    }
+}
+
+pub(crate) fn star_leaf_layers(
+    generator: &ShrubberyGenerator,
+    group_idx: usize,
+    star: &StarLeafShape,
+) -> Vec<ArmLayer> {
+    let mut layers = Vec::new();
     for (layer_index, branch) in generator
         .branches
         .iter()
@@ -449,8 +473,8 @@ fn voxelize_star_leaves(
 
         let iteration_percent = branch.iteration as f32 / branch.iteration_total as f32;
 
-        emit_star_arms(
-            &ArmShapeParams {
+        layers.push(ArmLayer {
+            params: ArmShapeParams {
                 pos: branch.pos,
                 dir: branch.dir,
                 layer_index: layer_index as u32,
@@ -462,12 +486,11 @@ fn voxelize_star_leaves(
                 tip_lift: star.tip_lift,
                 rotation_step: None,
             },
-            decoration,
-            voxels,
-            &mut rng,
+            rng,
             iteration_percent,
-        );
+        });
     }
+    layers
 }
 
 fn process_shapes(shrubbery: &mut ShrubberyGenerator, voxels: &mut VoxelMap) {
@@ -603,6 +626,22 @@ fn voxelize_conifer_whorls(
     decoration: &LeafDecoration,
     voxels: &mut VoxelMap,
 ) {
+    for mut layer in conifer_whorl_layers(generator, group_idx, whorl) {
+        emit_star_arms(
+            &layer.params,
+            decoration,
+            voxels,
+            &mut layer.rng,
+            layer.iteration_percent,
+        );
+    }
+}
+
+pub(crate) fn conifer_whorl_layers(
+    generator: &ShrubberyGenerator,
+    group_idx: usize,
+    whorl: &ConiferWhorlShape,
+) -> Vec<ArmLayer> {
     struct WhorlInfo {
         layer_index: u32,
         pos: Vec3,
@@ -664,6 +703,7 @@ fn voxelize_conifer_whorls(
         }
     }
 
+    let mut layers = Vec::with_capacity(whorl_infos.len());
     for info in &whorl_infos {
         let mut seed_rng = ChaCha8Rng::seed_from_u64(info.layer_index as u64 + generator.seed);
         let length_jitter = if whorl.length_jitter_ratio > 0.0 {
@@ -675,8 +715,8 @@ fn voxelize_conifer_whorls(
         let arm_length = ((whorl.max_branch_length * info.taper_t) + length_jitter).max(0.0);
         let arm_width = whorl.max_branch_width * info.taper_t;
 
-        emit_star_arms(
-            &ArmShapeParams {
+        layers.push(ArmLayer {
+            params: ArmShapeParams {
                 pos: info.pos,
                 dir: info.dir,
                 layer_index: info.layer_index,
@@ -688,26 +728,104 @@ fn voxelize_conifer_whorls(
                 tip_lift: whorl.tip_lift * info.taper_t,
                 rotation_step: Some(whorl.rotation_step),
             },
-            decoration,
-            voxels,
-            &mut seed_rng,
-            info.iteration_percent,
-        );
+            rng: seed_rng,
+            iteration_percent: info.iteration_percent,
+        });
     }
+    layers
 }
 
-struct ArmShapeParams {
-    pos: Vec3,
-    dir: Vec3,
-    layer_index: u32,
-    arm_length: f32,
-    arm_width: f32,
-    branch_sharpness: f32,
-    thickness: u32,
-    droop: f32,
-    tip_lift: f32,
+pub(crate) struct ArmShapeParams {
+    pub(crate) pos: Vec3,
+    pub(crate) dir: Vec3,
+    pub(crate) layer_index: u32,
+    pub(crate) arm_length: f32,
+    pub(crate) arm_width: f32,
+    pub(crate) branch_sharpness: f32,
+    pub(crate) thickness: u32,
+    pub(crate) droop: f32,
+    pub(crate) tip_lift: f32,
     /// `Some(step)` rotates each layer by `layer_index * step`; `None` randomizes.
-    rotation_step: Option<f32>,
+    pub(crate) rotation_step: Option<f32>,
+}
+
+/// Orientation and extent of a 4-armed star layer.
+pub(crate) struct ArmFrame {
+    pub(crate) arm_a: Vec3,
+    pub(crate) arm_b: Vec3,
+    pub(crate) cross_a: Vec3,
+    pub(crate) cross_b: Vec3,
+    pub(crate) bounds_min: Vec3,
+    pub(crate) bounds_max: Vec3,
+}
+
+impl ArmShapeParams {
+    pub(crate) fn frame(&self, rng: &mut ChaCha8Rng) -> ArmFrame {
+        let branch_dir = self.dir.normalize_or(Vec3::Y);
+        let forward = Vec3::new(branch_dir.z, 0.0, -branch_dir.x).normalize_or(Vec3::X);
+        let right = forward.cross(Vec3::Y).normalize_or(Vec3::Z);
+        
+        let angle = match self.rotation_step {
+            Some(rotation_step) => self.layer_index as f32 * rotation_step,
+            None => rng.random(),
+        };
+        
+        let (sin_a, cos_a) = (angle.sin(), angle.cos());
+        let arm_a = forward * cos_a - right * sin_a;
+        let arm_b = forward * sin_a + right * cos_a;
+
+        let cross_a = Vec3::new(-arm_a.z, 0.0, arm_a.x).normalize_or(Vec3::Z);
+        let cross_b = Vec3::new(-arm_b.z, 0.0, arm_b.x).normalize_or(Vec3::X);
+
+        let arm_length = self.arm_length;
+        let y_at_tip = -arm_length * self.droop + self.tip_lift;
+        
+        let mut y_min = y_at_tip.min(0.0);
+        let mut y_max = y_at_tip.max(0.0);
+
+        if self.tip_lift.abs() > EPSILON {
+            let d_crit = self.droop * arm_length * arm_length / (2.0 * self.tip_lift);
+            if d_crit > 0.0 && d_crit < arm_length {
+                let t = d_crit / arm_length;
+                let y_crit = -d_crit * self.droop + t * t * self.tip_lift;
+                y_min = y_min.min(y_crit);
+                y_max = y_max.max(y_crit);
+            }
+        }
+
+        let thickness_extra = self.thickness.saturating_sub(1) as f32;
+        let bounds_min = vec3(
+            self.pos.x - arm_length,
+            self.pos.y + y_min - thickness_extra,
+            self.pos.z - arm_length,
+        );
+        let bounds_max = vec3(
+            self.pos.x + arm_length,
+            self.pos.y + y_max,
+            self.pos.z + arm_length,
+        );
+        ArmFrame {
+            arm_a,
+            arm_b,
+            cross_a,
+            cross_b,
+            bounds_min,
+            bounds_max,
+        }
+    }
+
+    /// Unclamped half-width of an arm at `progress` (0 = centre, 1 = tip).
+    pub(crate) fn half_width(&self, progress: f32) -> f32 {
+        self.arm_width * (1.0 - progress * self.branch_sharpness)
+    }
+
+    /// Vertical offset of the arm surface at horizontal distance `dist` from the centre.
+    pub(crate) fn y_offset(&self, dist: f32) -> f32 {
+        let normalized_dist = (dist / self.arm_length).clamp(0.0, 1.0);
+        let droop_y = dist * self.droop;
+        let lift_y = normalized_dist * normalized_dist * self.tip_lift;
+        -droop_y + lift_y
+    }
 }
 
 fn emit_star_arms(
@@ -720,51 +838,18 @@ fn emit_star_arms(
     if params.arm_length < 0.5 {
         return;
     }
-    let branch_dir = params.dir.normalize_or(Vec3::Y);
-    let forward = Vec3::new(branch_dir.z, 0.0, -branch_dir.x).normalize_or(Vec3::X);
-    let right = forward.cross(Vec3::Y).normalize_or(Vec3::Z);
-    let angle = match params.rotation_step {
-        Some(rotation_step) => params.layer_index as f32 * rotation_step,
-        None => rng.random(),
-    };
-    let (sin_a, cos_a) = (angle.sin(), angle.cos());
-    let arm_a = forward * cos_a - right * sin_a;
-    let arm_b = forward * sin_a + right * cos_a;
-
-    let cross_a = Vec3::new(-arm_a.z, 0.0, arm_a.x).normalize_or(Vec3::Z);
-    let cross_b = Vec3::new(-arm_b.z, 0.0, arm_b.x).normalize_or(Vec3::X);
+    let ArmFrame {
+        arm_a,
+        arm_b,
+        cross_a,
+        cross_b,
+        bounds_min,
+        bounds_max,
+    } = params.frame(rng);
 
     let arm_length = params.arm_length;
     let search_radius = arm_length.ceil() as i32;
 
-    // Vertical extent of the arm arc: y(d) = -d*droop + (d/arm_length)^2 * tip_lift.
-    let y_at_tip = -arm_length * params.droop + params.tip_lift;
-    let mut y_min = y_at_tip.min(0.0);
-    let mut y_max = y_at_tip.max(0.0);
-
-    // The arc is quadratic in d, so an interior extremum exists when droop and
-    // tip_lift pull in opposite directions.
-    if params.tip_lift.abs() > EPSILON {
-        let d_crit = params.droop * arm_length * arm_length / (2.0 * params.tip_lift);
-        if d_crit > 0.0 && d_crit < arm_length {
-            let t = d_crit / arm_length;
-            let y_crit = -d_crit * params.droop + t * t * params.tip_lift;
-            y_min = y_min.min(y_crit);
-            y_max = y_max.max(y_crit);
-        }
-    }
-
-    let thickness_extra = params.thickness.saturating_sub(1) as f32;
-    let bounds_min = vec3(
-        params.pos.x - arm_length,
-        params.pos.y + y_min - thickness_extra,
-        params.pos.z - arm_length,
-    );
-    let bounds_max = vec3(
-        params.pos.x + arm_length,
-        params.pos.y + y_max,
-        params.pos.z + arm_length,
-    );
     for r_x in -search_radius..=search_radius {
         for r_z in -search_radius..=search_radius {
             let fx = r_x as f32;
@@ -776,10 +861,8 @@ fn emit_star_arms(
             let proj_b_main = offset_h.dot(arm_b);
             let proj_b_cross = offset_h.dot(cross_b);
 
-            let progress_a = proj_a_main.abs() / arm_length;
-            let allowed_w_a = params.arm_width * (1.0 - progress_a * params.branch_sharpness);
-            let progress_b = proj_b_main.abs() / arm_length;
-            let allowed_w_b = params.arm_width * (1.0 - progress_b * params.branch_sharpness);
+            let allowed_w_a = params.half_width(proj_a_main.abs() / arm_length);
+            let allowed_w_b = params.half_width(proj_b_main.abs() / arm_length);
 
             let in_arm_a =
                 proj_a_main.abs() <= arm_length && proj_a_cross.abs() <= allowed_w_a.max(0.5);
@@ -792,10 +875,7 @@ fn emit_star_arms(
             }
 
             let dist_from_center = (fx * fx + fz * fz).sqrt();
-            let normalized_dist = (dist_from_center / arm_length).clamp(0.0, 1.0);
-            let droop_y = dist_from_center * params.droop;
-            let lift_y = normalized_dist * normalized_dist * params.tip_lift;
-            let y_offset = -droop_y + lift_y;
+            let y_offset = params.y_offset(dist_from_center);
 
             for t in 0..params.thickness {
                 let world_x = params.pos.x + fx;
