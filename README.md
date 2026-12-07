@@ -1,4 +1,7 @@
 # shrubbery
+
+> NOTE: This is a fork of [TanTanDev's shrubbery](https://github.com/TanTanDev/shrubbery/tree/main), extended to additionally support low-poly meshes. Happy to upstream if there is interest.
+
 <img src="shrubbery_logo.png" width="200" />
 
 Shrubbery is a procedural voxel generation library for rust projects.
@@ -23,6 +26,14 @@ fn main() {
     let mut generator = ShrubberyGenerator::generate(seed, &shrubbery_settings);
     let voxels = generator.voxelize();
 }
+```
+
+## Low-poly meshes
+The same shrubbery can be output as a flat-shaded low-poly mesh instead of voxels:
+```rs
+let generator = ShrubberyGenerator::generate(seed, &shrubbery_settings);
+let mesh = generator.meshify(&LowPolySettings::default());
+// mesh.positions / mesh.normals / mesh.voxel_ids: a triangle list, 3 vertices per face
 ```
 
 ## How a shrubbery is designed

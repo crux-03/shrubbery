@@ -1,5 +1,5 @@
 //! This example allows you to cycle through and preview
-//! all "shrubbery.ron" Assets
+//! all "shrubbery.ron" Assets, as voxels or as a low-poly mesh (tap L)
 #[path = "common/scene_setup.rs"]
 mod scene_setup;
 
@@ -59,6 +59,8 @@ fn main() {
         .add_systems(Update, setup_tree_on_assets_loaded)
         .add_systems(Update, rebuild_tree_on_update)
         .add_systems(Update, update_seed_on_press)
+        .add_systems(Update, toggle_render_style_on_press)
+        .insert_resource(RenderStyle::LowPoly)
         // .add_systems(Update, move_light)
         .insert_resource(TreeSeed(0))
         .run();
@@ -70,6 +72,25 @@ struct TreeAssetHandles(Vec<Handle<ShrubberyAsset>>);
 
 #[derive(Resource)]
 struct TreeSeed(pub u64);
+
+/// Which backend builds the tree.
+#[derive(Resource, PartialEq, Eq, Clone, Copy, Debug)]
+enum RenderStyle {
+    Voxel,
+    LowPoly,
+}
+
+fn toggle_render_style_on_press(
+    keyboard: Res<ButtonInput<KeyCode>>,
+    mut style: ResMut<RenderStyle>,
+) {
+    if keyboard.just_pressed(KeyCode::KeyL) {
+        *style = match *style {
+            RenderStyle::Voxel => RenderStyle::LowPoly,
+            RenderStyle::LowPoly => RenderStyle::Voxel,
+        };
+    }
+}
 
 fn setup(mut commands: Commands) {
     let voxel_materials: Vec<VoxelMaterial> = [
@@ -129,7 +150,7 @@ fn spawn_ui(mut commands: Commands) {
         .id();
     commands.spawn((
         Text::new(
-            "tap: R     to reset\ntap: N     to open next tree\ntap: G     toggle gizmos\ntap: H     toggle attractors\ntap: B     toggle branches",
+            "tap: R     to reset\ntap: N     to open next tree\ntap: G     toggle gizmos\ntap: H     toggle attractors\ntap: B     toggle branches\ntap: L     toggle voxel / low-poly",
         ),
         Node { ..default() },
         ChildOf(container),
@@ -268,8 +289,9 @@ fn rebuild_tree_on_update(
     changed_tree_entities: Query<&Tree, Changed<Tree>>,
     voxel_materials: Res<VoxelMaterials>,
     tree_seed: Res<TreeSeed>,
+    render_style: Res<RenderStyle>,
 ) {
-    let mut rebuild_all = false;
+    let mut rebuild_all = render_style.is_changed();
     for event in events.read() {
         if let AssetEvent::Added { .. } | AssetEvent::Modified { .. } = event {
             rebuild_all = true;
@@ -304,6 +326,17 @@ fn rebuild_tree_on_update(
             debug_draw.asset = tree_handle;
         }
         let mut generator = ShrubberyGenerator::generate(unique_tree_seed, tree_asset);
+        if *render_style == RenderStyle::LowPoly {
+            let low_poly = generator.meshify(&LowPolySettings::default());
+            let mesh = low_poly.to_bevy_mesh(|id| voxel_materials.color(id.0 as usize));
+            commands.spawn((
+                Mesh3d(meshes.add(mesh)),
+                MeshMaterial3d(materials.add(Color::WHITE)),
+                Transform::default(),
+                ChildOf(tree_entity),
+            ));
+            continue;
+        }
         let voxels = generator.voxelize();
 
         for (pos, voxel_id) in voxels.into_iter() {

@@ -1,5 +1,8 @@
 Unreleased
 * upgrade from bevy 0.19 to 0.20
+* add low-poly mesh backend: `ShrubberyGenerator::meshify` + `LowPolySettings`
+* add `LowPolyMesh::to_bevy_mesh` (bevy feature)
+* `LeafDecoration::get_voxel_id` is now public
 
 v0.3.0
 upgrade from bevy 0.17.3 to 0.19
